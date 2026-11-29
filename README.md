@@ -58,6 +58,16 @@ HOSE carry zero returns, and the move is recorded close to close on the first HO
 `suspended`). The scripts that downloaded and assembled the daily records are not part of this
 release.
 
+## Version 2.0.5
+
+`analysis.py` also draws the grid of the 112 SA-versus-base contrasts (`fig_sa_grid.pdf`, Figure 3 of
+the revised manuscript): one row per instance, one panel per indicator and one column per base, with
+the sign of each mean difference, the unadjusted 95% intervals that exclude zero and the contrast that
+is significant after the Holm adjustment. The figure labels use the manuscript's abbreviations: HV for
+hypervolume, RI for random injection and CS for coverage, and the figures use a warm colour palette
+(base, SA injection and RI differ in lightness as well as hue). Run files, instances and `results_summary.json`
+are unchanged from version 2.0.4.
+
 ## Version 2.0.4
 
 A move across several market days missing from the records is no longer put on one day: the daily

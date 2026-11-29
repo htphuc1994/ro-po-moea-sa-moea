@@ -30,6 +30,9 @@ BASES = ["nsga2", "spea2", "nsga3", "moead"]
 NAME = {"ga": "GA", "nsga2": "NSGA-II", "spea2": "SPEA2", "nsga3": "NSGA-III", "moead": "MOEA/D"}
 INST = {"vn30_2023": "VN30 2023", "hnx30_2023": "HNX30 2023", "combined_2023": "VN30+HNX30 2023",
         "vn30_2024": "VN30 2024", "hnx30_2024": "HNX30 2024", "vn30_2025": "VN30 2025", "hnx30_2025": "HNX30 2025"}
+# warm palette of the figures: one colour per configuration family (checked for colour-vision deficiency
+# with the palette validator; base, SA and RI also differ in lightness, so they stay apart in grayscale)
+SERIES = {"ga": "#bdb3a9", "": "#a50f15", "sa": "#e8590c", "ri": "#f2a20c"}
 
 
 def pretty(label):
@@ -292,11 +295,11 @@ def figures(tables, base_cash, outdir):
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     plt.rcParams.update({"font.size": 8, "axes.spines.top": False, "axes.spines.right": False})
-    colors = {"": "#2a78d6", "sa": "#eb6834", "ri": "#1baf7a"}
+    colors = SERIES
     insts = [i for i in ("vn30_2023", "hnx30_2023", "combined_2023") if i in tables]
     os.makedirs(outdir, exist_ok=True)
     # boxes grouped by base solver: GA alone, then base / SA / random injection for each MOEA
-    groups = [("GA", [("ga", "#b9b8b2")])] + [(NAME[b], [(b, colors[""]), (f"{b}+sa", colors["sa"]), (f"{b}+ri", colors["ri"])])
+    groups = [("GA", [("ga", colors["ga"])])] + [(NAME[b], [(b, colors[""]), (f"{b}+sa", colors["sa"]), (f"{b}+ri", colors["ri"])])
                                               for b in BASES]
     pos, centers, x = [], [], 1.0
     for _, members in groups:
@@ -304,7 +307,7 @@ def figures(tables, base_cash, outdir):
         pos.append(xs)
         centers.append(float(np.mean(xs)))
         x = xs[-1] + 1.4
-    for key, ylabel, fname in (("hv", "Hypervolume (normalized)", "fig_hv_box.pdf"), ("cash", "Terminal cash (MVND)", "fig_cash_box.pdf")):
+    for key, ylabel, fname in (("hv", "HV (normalized)", "fig_hv_box.pdf"), ("cash", "Terminal cash (MVND)", "fig_cash_box.pdf")):
         fig, axes = plt.subplots(1, len(insts), figsize=(7.2, 2.6), squeeze=False)
         for ax, inst in zip(axes[0], insts):
             for (gname, members), xs in zip(groups, pos):
@@ -326,8 +329,8 @@ def figures(tables, base_cash, outdir):
             if key == "cash":
                 for name, val, ls in (("deposit only", base_cash[inst]["deposit"], ":"), ("equal weight (top-K)", base_cash[inst]["eqw_topk"], "--")):
                     ax.axhline(val, color="#52514e", linestyle=ls, linewidth=0.8, label=name)
-        handles = [plt.Rectangle((0, 0), 1, 1, facecolor=c, edgecolor="black", linewidth=0.6) for c in ("#b9b8b2", colors[""], colors["sa"], colors["ri"])]
-        names = ["GA", "base", "SA injection", "random injection"]
+        handles = [plt.Rectangle((0, 0), 1, 1, facecolor=c, edgecolor="black", linewidth=0.6) for c in (colors["ga"], colors[""], colors["sa"], colors["ri"])]
+        names = ["GA", "base", "SA injection", "RI"]
         if key == "cash":
             line_h, line_l = axes[0][0].get_legend_handles_labels()
             handles, names = handles + line_h, names + line_l
@@ -373,7 +376,7 @@ def sa_accept_figure(rows, title, path):
             ax.set_visible(False)
             continue
         rate, mean = series[b]
-        ax.plot(np.arange(1, len(rate) + 1), rate, color="#eb6834", linewidth=1)
+        ax.plot(np.arange(1, len(rate) + 1), rate, color=SERIES["sa"], linewidth=1)
         ax.axhline(mean, color="#52514e", linestyle="--", linewidth=0.8)
         ax.set_title(f"SA-{NAME[b]} (mean {mean:.2f})", fontsize=8)
         ax.set_ylim(0, top)
@@ -387,6 +390,108 @@ def sa_accept_figure(rows, title, path):
     fig.tight_layout()
     fig.savefig(path)
     plt.close(fig)
+
+
+GRID_KEYS = [("cash", "Terminal cash", True), ("hv", "HV", True), ("sp", "SP", False), ("cs", "CS", True)]
+
+
+def sa_grid(summary):
+    """The SA-versus-base contrasts (SA-X minus X) of results_summary, one per instance, indicator and
+    base: whether SA's mean is better (higher terminal cash, HV and coverage, lower SP; the sign of the
+    unrounded mean, as counted in the text), whether the unadjusted 95% bootstrap interval excludes
+    zero, and whether the contrast is significant after the Holm adjustment."""
+    cells = []
+    for inst in [i for i in INST if i in summary]:
+        for key, _, up in GRID_KEYS:
+            pairs = summary[inst]["contrasts"][key]
+            for b in BASES:
+                a = f"{b}+sa"
+                if f"{a}|{b}" in pairs:
+                    c = pairs[f"{a}|{b}"]
+                    diff, lo, hi = c["diff"], c["lo"], c["hi"]
+                elif f"{b}|{a}" in pairs:
+                    c = pairs[f"{b}|{a}"]
+                    diff, lo, hi = -c["diff"], -c["hi"], -c["lo"]
+                else:                                 # no SA runs of this base on this instance
+                    continue
+                cells.append({"inst": inst, "key": key, "base": b, "diff": diff, "p_holm": c["p_holm"],
+                              "better": bool(diff > 0 if up else diff < 0), "excl": bool(lo > 0 or hi < 0),
+                              "sig": bool(c["p_holm"] < 0.05)})
+    return cells
+
+
+def sa_grid_figure(summary, path):
+    """The SA-versus-base contrasts as a grid: one row per instance, one panel per indicator with a column
+    per base. Blue with an upward triangle: SA's mean is better; red with a downward one: worse (the
+    triangles keep the sign readable in grayscale). A dark cell: the unadjusted 95% interval excludes
+    zero; a frame: significant after the Holm adjustment. Returns the counts drawn."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.patches import Rectangle
+    plt.rcParams.update({"font.size": 8, "axes.spines.top": False, "axes.spines.right": False})
+    cells = sa_grid(summary)
+    if not cells:                                     # no SA runs in these results: nothing to draw
+        return {"cells": 0, "better": {}, "excl": {}, "sig": []}
+    insts = list(dict.fromkeys(c["inst"] for c in cells))
+    # orange: SA better, magenta: SA worse; dark where the interval excludes zero
+    fill = {(True, True): "#a65200", (True, False): "#ef9a3a", (False, False): "#e86f8f", (False, True): "#9c1347"}
+    ink = {True: "white", False: "#191919"}          # triangle on a dark / light cell
+    gap = 0.7                                         # space between the indicator panels, in cells
+    left = {key: k * (len(BASES) + gap) for k, (key, _, _) in enumerate(GRID_KEYS)}
+    right = left[GRID_KEYS[-1][0]] + len(BASES)
+    fig, ax = plt.subplots(figsize=(4.9, 1.1 + 0.19 * len(insts)))
+    for c in cells:
+        x, y = left[c["key"]] + BASES.index(c["base"]), insts.index(c["inst"])
+        ax.add_patch(Rectangle((x + 0.05, y + 0.05), 0.9, 0.9, facecolor=fill[(c["better"], c["excl"])],
+                               edgecolor="black" if c["sig"] else "none", linewidth=1.2 if c["sig"] else 0))
+        ax.plot(x + 0.5, y + 0.5, marker="^" if c["better"] else "v", markersize=3.6, markeredgewidth=0,
+                color=ink[c["excl"]])
+    for key, title, _ in GRID_KEYS:
+        ax.text(left[key] + len(BASES) / 2, -0.25, title, ha="center", va="bottom")
+    ax.set_xlim(0, right)
+    ax.set_ylim(len(insts), 0)
+    ax.set_yticks([i + 0.5 for i in range(len(insts))], [INST[i] for i in insts])
+    # base names under each panel, slanted as in the box plots of figures()
+    ax.set_xticks([left[key] + j + 0.5 for key, _, _ in GRID_KEYS for j in range(len(BASES))],
+                  [NAME[b] for _ in GRID_KEYS for b in BASES], rotation=35, ha="right", fontsize=7)
+    ax.tick_params(length=0)
+    for s in ax.spines.values():
+        s.set_visible(False)
+    fig.tight_layout(rect=(0, 0.09, 1, 1))
+    # legend: one centred row of cell swatches under the grid, drawn in inches
+    width_in, height_in = fig.get_size_inches()
+    lg = fig.add_axes((0, 0, 1, 0.09))
+    lg.set_xlim(0, width_in)
+    lg.set_ylim(0, 0.09 * height_in)
+    lg.axis("off")
+    items = [([("^", fill[(True, False)], False)], "SA better"), ([("v", fill[(False, False)], False)], "SA worse"),
+             ([("^", fill[(True, True)], True), ("v", fill[(False, True)], True)], "95% CI excludes 0"),
+             ([(None, "white", False)], "significant after Holm")]
+    side, step, pad, sep, y = 0.13, 0.16, 0.05, 0.26, 0.045 * height_in
+    widths = []
+    for _, name in items:
+        t = lg.text(0, 0, name, fontsize=7)
+        widths.append(t.get_window_extent().width / fig.dpi)
+        t.remove()
+    total = sum(len(s) * step - (step - side) + pad + w for (s, _), w in zip(items, widths)) + sep * (len(items) - 1)
+    x = (width_in - total) / 2
+    for (swatches, name), w in zip(items, widths):
+        for marker, color, dark in swatches:
+            lg.add_patch(Rectangle((x, y - side / 2), side, side, facecolor=color,
+                                   edgecolor="none" if marker else "black", linewidth=1.0))
+            if marker:
+                lg.plot(x + side / 2, y, marker=marker, markersize=3.6, markeredgewidth=0, color=ink[dark])
+            x += step
+        x += side - step + pad
+        lg.text(x, y, name, fontsize=7, va="center")
+        x += w + sep
+    fig.savefig(path)
+    plt.close(fig)
+    return {"cells": len(cells),
+            "better": {key: sum(c["better"] for c in cells if c["key"] == key) for key, _, _ in GRID_KEYS},
+            "excl": {key: sum(c["excl"] for c in cells if c["key"] == key) for key, _, _ in GRID_KEYS},
+            "sig": [(c["inst"], c["key"], c["base"], c["diff"], c["p_holm"]) for c in cells if c["sig"]]}
 
 
 def milp_table(path):
@@ -757,6 +862,7 @@ def main():
         write(os.path.join(tdir, "ranks.tex"), tex)
         summary["ranks"] = ranks
         figures(tables, base_cash, fdir)
+        sa_grid_figure(summary, os.path.join(fdir, "fig_sa_grid.pdf"))
     with open(os.path.join(ROOT, "results_summary.json"), "w") as f:
         json.dump(summary, f, indent=1, default=float)
     print(f"instances: {list(tables)}; tables -> {tdir}; figures -> {fdir}", file=sys.stderr)
